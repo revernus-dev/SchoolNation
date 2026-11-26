@@ -41,7 +41,23 @@ const navigation: { id: Section; label: string; icon: string; group?: string }[]
 
 function won(value: number) { return `${value.toLocaleString("ko-KR")} 별`; }
 
+const schoolDate = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "long",
+});
+
 export default function SchoolDashboard() {
+  const [today, setToday] = useState("");
+
+  useEffect(() => {
+    const refreshDate = () => setToday(schoolDate.format(new Date()));
+    refreshDate();
+    const timer = window.setInterval(refreshDate, 30_000);
+    document.addEventListener("visibilitychange", refreshDate);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshDate);
+    };
+  }, []);
   const [section, setSection] = useState<Section>("home");
   const [students, setStudents] = useState(initialStudents);
   const [products, setProducts] = useState(initialProducts);
@@ -115,11 +131,11 @@ export default function SchoolDashboard() {
     </aside>
 
     <section className="main-area">
-      <header className="topbar"><div className="breadcrumb">{className}<span>/</span><b>{navigation.find((item) => item.id === section)?.label}</b></div><div className="top-actions"><span className="today-date">2026년 11월 16일 월요일</span><button className="icon-button" aria-label="알림" onClick={() => notify("새 알림이 없어요.")}>♧<i /></button><button className="profile-chip" onClick={() => setRole(role === "teacher" ? "student" : "teacher")}><span>{role === "teacher" ? "👩🏻‍🏫" : "☀️"}</span>{role === "teacher" ? "선생님" : "햇살 학생"}<span className="chevron">⌄</span></button></div></header>
+      <header className="topbar"><div className="breadcrumb">{className}<span>/</span><b>{navigation.find((item) => item.id === section)?.label}</b></div><div className="top-actions"><a className="classroom-link" href="./classroom/">학급 입장</a><span className="today-date">{today}</span><button className="icon-button" aria-label="알림" onClick={() => notify("새 알림이 없어요.")}>♧<i /></button><button className="profile-chip" onClick={() => setRole(role === "teacher" ? "student" : "teacher")}><span>{role === "teacher" ? "👩🏻‍🏫" : "☀️"}</span>{role === "teacher" ? "선생님" : "햇살 학생"}<span className="chevron">⌄</span></button></div></header>
       <div className="page-content">
         <div className="demo-strip"><span className="demo-dot" /> 체험용 예시 데이터 <span>입력한 내용은 이 브라우저에만 저장됩니다.</span><button onClick={() => { localStorage.removeItem("schoolnation-demo-v1"); location.reload(); }}>처음 상태로</button></div>
         {section === "home" && <>
-          <div className="welcome-row"><div><p className="eyebrow">MONDAY, NOVEMBER 16</p><h1>좋은 아침이에요, 선생님 <span>☀️</span></h1><p className="subheading">오늘도 아이들과 함께 우리 반을 채워봐요.</p></div><button className="primary-button" onClick={() => setShowAdd(true)}>＋ 학생 추가</button></div>
+          <div className="welcome-row"><div><p className="eyebrow">{today}</p><h1>좋은 아침이에요, 선생님 <span>☀️</span></h1><p className="subheading">오늘도 아이들과 함께 우리 반을 채워봐요.</p></div><button className="primary-button" onClick={() => setShowAdd(true)}>＋ 학생 추가</button></div>
           <div className="hero-card"><div className="hero-copy"><span className="hero-kicker">이번 주 우리 반</span><h2>함께 쌓아가는<br />작은 약속들</h2><p>서로 돕고, 맡은 일을 해내며<br />우리 반의 하루를 만들어가요.</p><button onClick={() => setSection("students")}>우리 반 둘러보기 <span>→</span></button></div><div className="hero-art" aria-hidden="true"><div className="sun-disc">☀</div><div className="hill hill-back"/><div className="hill hill-front"/><div className="little-house">⌂</div><span className="float-star star-a">✦</span><span className="float-star star-b">✦</span><span className="float-cloud">☁</span></div></div>
           <div className="section-heading"><div><h2>우리 반 한눈에 보기</h2><p>오늘의 학급 경제 현황이에요.</p></div><button className="text-button" onClick={() => setSection("economy")}>자세히 보기 <span>→</span></button></div>
           <div className="stat-grid"><article className="stat-card"><span className="stat-icon mint">♧</span><span className="stat-label">함께하는 친구</span><strong>{students.length}<small>명</small></strong><span className="stat-note">우리 반 구성원</span></article><article className="stat-card"><span className="stat-icon peach">◉</span><span className="stat-label">우리 반 총 유통량</span><strong>{totalMoney.toLocaleString()}<small> {currency}</small></strong><span className="stat-note positive">이번 달 +12% <span>↗</span></span></article><article className="stat-card"><span className="stat-icon lilac">⌑</span><span className="stat-label">상점 상품</span><strong>{products.length}<small>개</small></strong><span className="stat-note">판매 중인 상품</span></article><article className="stat-card"><span className="stat-icon yellow">◷</span><span className="stat-label">예약 작업</span><strong>2<small>건</small></strong><span className="stat-note">오늘 오후 8시 반영</span></article></div>

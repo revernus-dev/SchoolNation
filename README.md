@@ -12,7 +12,7 @@
 - 활동 기록, 오후 8시 예약 작업 상태 화면
 - 예시 데이터는 모두 가짜이며 브라우저 localStorage에만 저장
 
-이 저장소의 첫 단계는 클릭해 볼 수 있는 UI 데모와 데이터베이스 보안 기반입니다. 로그인 버튼 전환, 예시 거래, 예시 데이터는 데모용입니다. 실제 사용자 인증/초대, 계정 복구, DB 읽기 화면 연결은 실제 학급 데이터를 받기 전에 다음 구현 단계에서 연결해야 합니다. 배포 전에는 SQL 마이그레이션을 적용하고 인증 연결을 확인하세요.
+체험 화면과 실제 학급 입장 화면은 각각 홈과 `/classroom/`에서 열 수 있습니다. Supabase를 연결하면 이메일 링크로 로그인하고 교사로 새 학급을 만들거나 학생 초대로 기존 학급에 참여할 수 있습니다. 가입한 학급의 구성원, 조회 가능한 잔액, 최근 거래 20건을 확인할 수 있습니다.
 
 ## 기술 선택
 
@@ -33,12 +33,12 @@ npm run dev
 
 ## Supabase 데이터베이스 준비
 
-1. Supabase 프로젝트를 만들고 SQL Editor에서 supabase/migrations/0001_schoolnation.sql을 실행합니다.
-2. 운영 전에는 교사/학생 계정 생성과 클래스 구성원을 원자적으로 등록하는 인증 프로비저닝 흐름을 구현합니다.
-3. .env.example을 복사해 .env.local을 만들고 URL 및 공개 anon 키를 설정합니다. 비밀 키는 서버에서만 사용하고 저장소에 올리지 마세요.
-4. 테스트 학급에는 실제 학생 정보 대신 가짜 이름만 넣으세요.
+1. Supabase 프로젝트에 `supabase/migrations/0001_schoolnation.sql`, `0002_class_invites.sql`을 순서대로 적용합니다. 이미 적용한 마이그레이션은 건너뜁니다.
+2. 이메일 인증을 활성화하고 Auth URL 설정의 허용 목록에 실제 입장 페이지 주소를 추가합니다. 로컬은 `http://localhost:3000/classroom/`, GitHub Pages는 `https://revernus-dev.github.io/SchoolNation/classroom/`입니다.
+3. 로컬에서는 `.env.example`을 복사해 `.env.local`에 프로젝트 URL과 공개 anon 키를 설정합니다. GitHub Pages에서는 저장소 Actions 변수 `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`를 설정하고 배포 워크플로를 실행합니다.
+4. 별도의 테스트 교사·학생 계정으로 로그인합니다. 교사가 만든 초대 링크를 학생에게 전달합니다. 학생은 이메일 로그인 후 초대 링크를 다시 열고 닉네임을 입력합니다. 링크는 7일 동안 한 번 사용할 수 있습니다.
 
-마이그레이션은 classes, class_members, class_groups, accounts, ledger_entries, shop_products, owned_items, class_features, queued_jobs, audit_events 테이블과 학급 경계 RLS를 만듭니다. 예시 UI의 로컬 데이터와 DB 데이터는 아직 연결되지 않았습니다.
+학급 역할은 해당 학급에서 적용됩니다. 로그인한 계정은 자신이 소유할 새 학급을 만들 수 있고, 기존 학급에는 교사가 발급한 링크로 학생 역할로 참여합니다. 구성원·잔액·거래 조회에는 DB의 학급별 행 접근 정책을 적용합니다. 실제 입장 화면에서 거래는 조회할 수 있으며, 보상 지급과 상품 구매 UI는 체험 화면에서 사용할 수 있습니다.
 
 ## 원장과 배치 처리
 
@@ -60,4 +60,4 @@ npm run dev
 
 ## 배포
 
-GitHub revernus-dev/SchoolNation을 배포 플랫폼에 연결하고 npm run build를 빌드 명령으로 사용합니다. 실제 계정/DB 연동은 위의 미완료 항목을 연결한 뒤 활성화해야 합니다. Supabase Free는 프로젝트당 500MB DB 등의 제한이 있으며, 낮은 사용량이 일주일 이어지면 프로젝트가 자동 일시 중지될 수 있습니다. 실제 학급 운영에는 가동률과 백업 요구사항을 확인하고 적합한 플랜을 선택하세요.
+GitHub Pages 워크플로는 `main`에서 정적 사이트를 빌드합니다. 위 Supabase 설정과 마이그레이션을 완료하면 같은 배포에서 학급 입장을 활성화할 수 있습니다.
