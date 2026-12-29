@@ -40,3 +40,19 @@
   font: inherit;
 }
 .class-access button { min-height: 44px; font-size: 14px; }
+
+.nation {width:100%; min-width:0; overflow-wrap:anywhere; color:#254354; line-height:1.65}
+.nation header {padding:24px; background:linear-gradient(110deg,#173e51,#20665d);color:white;border-radius:18px}
+.nation header h2 {font-size:26px;color:white;margin:6px 0}
+.nation header small {letter-spacing:.12em;color:#afe8d6}
+.nation p,.nation h3 {margin:5px 0 12px}
+.nation nav {display:flex;flex-wrap:wrap;gap:6px;margin:16px 0}
+.nation button {padding:10px 15px;min-height:44px;border:none;background:#216458;color:white;border-radius:10px;font-weight:600;cursor:pointer}
+.nation button[aria-pressed=false],.nation nav button:last-child {color:#305260;background:#e5eef1}
+.nation fieldset {border:0;margin:0;padding:0;min-width:0}
+.nation article,.nation form {background:white;border:1px solid #dce5eb;padding:18px;border-radius:14px;margin:12px 0}
+.nation form {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:16px;align-items:end}
+.nation form h3,.nation label:has(textarea) {grid-column:1/-1}
+.nation input,.nation select,.nation textarea {min-width:0;width:100%;display:block;box-sizing:border-box;font:inherit;padding:10px;border-radius:8px;background:#f7fafb;border:1px solid #becfd6;margin-top:6px;color:inherit}
+.nation summary {cursor:pointer;color:#226953}
+.nation [role=status] {color:#175b50;font-weight:700}

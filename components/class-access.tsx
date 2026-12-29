@@ -1,7 +1,10 @@
 "use client";
+import Nation from "./nation";
 
 import { createClient, type Session } from "@supabase/supabase-js";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+
+import { NATION_PRESETS, type NationPresetKey } from "@/lib/nation-types";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -17,99 +20,173 @@ type Membership = {
 type ClassData = {
   classId: string;
   userId: string;
+  revision: number;
   roster: { id: string; nickname: string; role: string }[];
   accounts: { id: string; member_id: string; balance: number }[];
   ledger: { id: string; account_id: string; amount: number; reason: string }[];
   products: { id: string; name: string; price: number; stock: number | null }[];
+  preset: NationPresetKey | null;
+  nationReady: boolean;
   shopEnabled: boolean;
+  transfersEnabled: boolean;
 };
+
+function formatError(raw?: string) {
+  if (!raw) return "요청을 완료하지 못했어요.";
+  if (raw.includes("초대") && /만료|이미 사용/.test(raw)) {
+    return `${raw} 담임 선생님께 새 초대 링크를 요청해 주세요.`;
+  }
+  return raw;
+}
 
 export default function ClassAccess() {
   const [session, setSession] = useState<Session | null>(null);
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(!supabase);
   const [invite, setInvite] = useState("");
-  const [memberships, setMemberships] = useState<Membership[]>([]);
+  const [membershipData, setMembershipData] = useState<{ userId: string; rows: Membership[] } | null>(null);
   const [selected, setSelected] = useState("");
   const [classData, setClassData] = useState<ClassData | null>(null);
   const [message, setMessage] = useState("");
   const [inviteLink, setInviteLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const authUserRef = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  const pendingKeysRef = useRef<Record<string, string>>({});
+
   const userId = session?.user.id;
+  const memberships = membershipData?.userId === userId ? membershipData?.rows ?? [] : [];
   const active = memberships.find((item) => item.class_id === selected);
-  const ownBalance = classData?.accounts.find((account) => account.member_id === active?.id)?.balance ?? 0;
+  const currencyName = active?.classes?.currency_name ?? "별";
+  const ownBalance =
+    classData?.accounts.find((account) => account.member_id === active?.id)?.balance ?? 0;
+
+  function getRequestKey(scope: string) {
+    if (!pendingKeysRef.current[scope]) {
+      pendingKeysRef.current[scope] = crypto.randomUUID();
+    }
+    return pendingKeysRef.current[scope];
+  }
+
+  function clearRequestKey(scope: string) {
+    delete pendingKeysRef.current[scope];
+  }
 
   useEffect(() => {
-    setInvite(new URL(window.location.href).searchParams.get("invite") ?? "");
+    const params = new URL(window.location.href).searchParams;
+    // Client URL is unavailable during the static HTML render.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setInvite(params.get("invite") ?? "");
+    const authError = params.get("error_description") ?? params.get("error");
+    if (authError) setMessage(authError);
+
     if (!supabase) return;
+    let activeEffect = true;
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!activeEffect) return;
+      const nextUserId = nextSession?.user.id ?? null;
+      if (authUserRef.current !== nextUserId) {
+        authUserRef.current = nextUserId;
+        pendingKeysRef.current = {};
+        setMessage("");
+        setSelected("");
+        setInviteLink("");
+      }
       setSession(nextSession);
       setReady(true);
     });
-    return () => subscription.unsubscribe();
+
+    return () => {
+      activeEffect = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   async function refreshMemberships(id: string, isCurrent = () => true, preferred = "") {
     if (!supabase) return;
-    const { data, error } = await supabase.from("class_members")
+    const { data, error } = await supabase
+      .from("class_members")
       .select("id, class_id, role, classes(name, currency_name)")
-      .eq("user_id", id).eq("is_active", true).order("created_at")
+      .eq("user_id", id)
+      .eq("is_active", true)
+      .order("created_at")
       .returns<Membership[]>();
     if (error) throw error;
-    if (!isCurrent()) return;
-    setMemberships(data);
-    setSelected((current) => data.find((item) => item.class_id === (preferred || current))?.class_id ?? data[0]?.class_id ?? "");
+    if (!isCurrent() || authUserRef.current !== id) return;
+    setMembershipData({ userId: id, rows: data });
+    setSelected((current) =>
+      data.find((item) => item.class_id === (preferred || current))?.class_id ??
+      data[0]?.class_id ??
+      ""
+    );
   }
 
   useEffect(() => {
-    setMemberships([]);
-    setSelected("");
-    setInviteLink("");
     if (!userId) return;
     let current = true;
     refreshMemberships(userId, () => current).catch((error) => {
       if (current) setMessage(error.message);
     });
-    return () => { current = false; };
+    return () => {
+      current = false;
+    };
   }, [userId]);
 
   useEffect(() => {
-    setClassData(null);
     if (!supabase || !userId || !selected) return;
     const client = supabase;
     let current = true;
 
     async function readClass() {
-      const [roster, accounts, ledger, products, features] = await Promise.all([
+      const [roster, accounts, ledger, products, features, profile] = await Promise.all([
         client.from("class_members").select("id, nickname, role").eq("class_id", selected).eq("is_active", true).order("nickname"),
         client.from("accounts").select("id, member_id, balance").eq("class_id", selected),
         client.from("ledger_entries").select("id, account_id, amount, reason").eq("class_id", selected)
           .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(20),
         client.from("shop_products").select("id, name, price, stock").eq("class_id", selected)
           .eq("is_active", true).order("name"),
-        client.from("class_features").select("shop_enabled").eq("class_id", selected).maybeSingle(),
+        client.from("class_features").select("shop_enabled, transfers_enabled").eq("class_id", selected).maybeSingle(),
+        client.from("nation_profiles").select("preset_key").eq("class_id", selected).maybeSingle(),
       ]);
       if (!current) return;
       const error = roster.error ?? accounts.error ?? ledger.error ?? products.error ?? features.error;
-      if (error) setMessage(error.message);
-      else setClassData({
-        classId: selected, userId: userId!, roster: roster.data!, accounts: accounts.data!,
-        ledger: ledger.data!, products: products.data!, shopEnabled: features.data?.shop_enabled ?? false,
+      if (error) {
+        setMessage(error.message);
+        return;
+      }
+      setClassData({
+        classId: selected,
+        userId: userId!,
+        revision,
+        roster: roster.data ?? [],
+        accounts: accounts.data ?? [],
+        ledger: ledger.data ?? [],
+        products: products.data ?? [],
+        preset: (profile.data?.preset_key as NationPresetKey | undefined) ?? null,
+        nationReady: !profile.error,
+        shopEnabled: features.data?.shop_enabled ?? false,
+        transfersEnabled: !profile.error && !!features.data?.transfers_enabled,
       });
     }
 
     void readClass();
-    return () => { current = false; };
+    return () => {
+      current = false;
+    };
   }, [selected, userId, revision]);
 
   async function run(action: () => Promise<void>) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMessage("");
     try {
       await action();
     } catch (error) {
-      setMessage((error as { message?: string })?.message ?? "요청을 완료하지 못했어요.");
+      setMessage(formatError((error as { message?: string })?.message));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -118,12 +195,14 @@ export default function ClassAccess() {
     event.preventDefault();
     const email = String(new FormData(event.currentTarget).get("email")).trim();
     void run(async () => {
+      const redirectUrl = new URL(window.location.pathname, window.location.origin);
+      if (invite) redirectUrl.searchParams.set("invite", invite);
       const { error } = await supabase!.auth.signInWithOtp({
         email,
-        options: { emailRedirectTo: window.location.origin + window.location.pathname },
+        options: { emailRedirectTo: redirectUrl.toString() },
       });
       if (error) throw error;
-      setMessage("이메일로 로그인 링크를 보냈어요. 로그인한 뒤 초대 링크를 다시 열면 학급에 참여할 수 있어요.");
+      setMessage("이메일로 로그인 링크를 보냈어요. 같은 브라우저에서 링크를 열어 주세요.");
     });
   }
 
@@ -133,8 +212,14 @@ export default function ClassAccess() {
     const fields = new FormData(form);
     void run(async () => {
       const { data, error } = invite
-        ? await supabase!.rpc("join_class_by_invite", { invite_token: invite, student_nickname: fields.get("nickname") })
-        : await supabase!.rpc("create_class", { class_name: fields.get("name"), class_currency: fields.get("currency") });
+        ? await supabase!.rpc("join_class_by_invite", {
+            invite_token: invite,
+            student_nickname: fields.get("nickname"),
+          })
+        : await supabase!.rpc("create_class", {
+            class_name: fields.get("name"),
+            class_currency: fields.get("currency"),
+          });
       if (error) throw error;
       form.reset();
       if (invite) {
@@ -153,8 +238,26 @@ export default function ClassAccess() {
       const { data, error } = await supabase!.rpc("create_student_invite", { target_class: selected });
       if (error) throw error;
       const address = new URL(window.location.pathname, window.location.origin);
+      if (authUserRef.current !== userId) return;
       address.searchParams.set("invite", data as string);
       setInviteLink(address.href);
+      setMessage("7일 동안 1회 사용할 수 있는 초대 링크를 만들었어요.");
+    });
+  }
+
+  function applyPreset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const preset = new FormData(event.currentTarget).get("preset") as NationPresetKey;
+    if (!Object.hasOwn(NATION_PRESETS, preset)) return;
+    if (!window.confirm("운영 방식에 맞춰 기능 설정을 바꿀까요? 기존 기록은 그대로 남아요.")) return;
+    void run(async () => {
+      const { error } = await supabase!.rpc("apply_nation_preset", {
+        target_class: selected,
+        preset,
+      });
+      if (error) throw error;
+      setRevision((value) => value + 1);
+      setMessage(`운영 방식을 ${NATION_PRESETS[preset].label}(으)로 바꿨어요.`);
     });
   }
 
@@ -162,11 +265,13 @@ export default function ClassAccess() {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
-    const stock = String(fields.get("stock"));
+    const stock = String(fields.get("stock") ?? "").trim();
     void run(async () => {
       const { error } = await supabase!.from("shop_products").insert({
-        class_id: selected, name: String(fields.get("name")).trim(),
-        price: Number(fields.get("price")), stock: stock ? Number(stock) : null,
+        class_id: selected,
+        name: String(fields.get("name")).trim(),
+        price: Number(fields.get("price")),
+        stock: stock ? Number(stock) : null,
       });
       if (error) throw error;
       form.reset();
@@ -179,112 +284,318 @@ export default function ClassAccess() {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
+    const member = String(fields.get("member"));
+    const amount = Number(fields.get("amount"));
+    const reason = String(fields.get("reason")).trim();
+    const scope = `reward:${selected}:${member}:${amount}:${reason}`;
+    const requestKey = getRequestKey(scope);
     void run(async () => {
       const { error } = await supabase!.rpc("grant_reward", {
-        target_member: fields.get("member"), reward_amount: Number(fields.get("amount")),
-        reward_reason: String(fields.get("reason")).trim(), request_key: crypto.randomUUID(),
+        target_member: member,
+        reward_amount: amount,
+        reward_reason: reason,
+        request_key: requestKey,
       });
       if (error) throw error;
+      clearRequestKey(scope);
       form.reset();
       setRevision((value) => value + 1);
       setMessage("학생에게 보상을 지급했어요.");
     });
   }
 
+  function transferStudent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const recipient = String(fields.get("recipient"));
+    const amount = Number(fields.get("amount"));
+    const scope = `transfer:${selected}:${recipient}:${amount}`;
+    const requestKey = getRequestKey(scope);
+    void run(async () => {
+      const { error } = await supabase!.rpc("transfer_stars_in_class", {
+        target_class: selected,
+        target_member: recipient,
+        transfer_amount: amount,
+        request_key: requestKey,
+      });
+      if (error) throw error;
+      clearRequestKey(scope);
+      form.reset();
+      setRevision((value) => value + 1);
+      setMessage("송금을 완료했어요.");
+    });
+  }
+
   function buyProduct(product: ClassData["products"][number]) {
     if (!window.confirm(`${product.name}을(를) 구매할까요?`)) return;
+    const scope = `purchase:${selected}:${product.id}`;
+    const requestKey = getRequestKey(scope);
     void run(async () => {
       const { error } = await supabase!.rpc("purchase_product", {
-        target_product: product.id, request_key: crypto.randomUUID(),
+        target_product: product.id,
+        request_key: requestKey,
       });
-      setRevision((value) => value + 1);
       if (error) throw error;
+      clearRequestKey(scope);
+      setRevision((value) => value + 1);
       setMessage("상품을 구매했어요.");
     });
   }
 
-  return <main className="class-access">
-    <a href="../">← SchoolNation 체험</a>
-    <h1>우리 반 입장</h1>
-    {!supabase ? <p>학급 서비스 연결을 준비 중이에요.</p> : !ready ? <p>로그인 상태 확인 중…</p> : <>
-      {!session ? <form onSubmit={sendLogin}>
-        <h2>{invite ? "초대받은 학생 로그인" : "이메일 로그인"}</h2>
-        <label>이메일 <input name="email" type="email" autoComplete="email" required /></label>
-        <button className="primary-button" disabled={busy}>로그인 링크 보내기</button>
-      </form> : <>
-        <p>{session.user.email}</p>
-        <button type="button" disabled={busy} onClick={() => void run(async () => {
-          const { error } = await supabase.auth.signOut();
-          if (error) throw error;
-        })}>로그아웃</button>
-        <form key={invite ? "join" : "create"} onSubmit={submitClass}>
-          <h2>{invite ? "초대받은 학급에 참여" : "교사로 새 학급 만들기"}</h2>
-          {invite ? <label>닉네임 <input name="nickname" maxLength={32} required /></label> : <>
-            <label>학급 이름 <input name="name" maxLength={80} required /></label>
-            <label>화폐 이름 <input name="currency" maxLength={16} defaultValue="별" required /></label>
-          </>}
-          <button className="primary-button" disabled={busy}>{invite ? "참여하기" : "학급 만들기"}</button>
+  return (
+    <main className="class-access">
+      <a href="../">← SchoolNation 체험</a>
+      <h1>우리 반 입장</h1>
+      {!supabase ? (
+        <p>학급 서비스 연결을 준비 중이에요.</p>
+      ) : !ready ? (
+        <p>로그인 상태 확인 중…</p>
+      ) : !session ? (
+        <form onSubmit={sendLogin}>
+          <h2>{invite ? "초대받은 학생 로그인" : "이메일 로그인"}</h2>
+          <label>
+            이메일
+            <input name="email" type="email" autoComplete="email" required />
+          </label>
+          <button className="primary-button" disabled={busy}>
+            로그인 링크 보내기
+          </button>
         </form>
-        {active && <section>
-          <label>내 학급 <select value={selected} disabled={busy} onChange={(event) => {
-            setInviteLink("");
-            setMessage("");
-            setSelected(event.target.value);
-          }}>
-            {memberships.map((item) => <option key={item.class_id} value={item.class_id}>{item.classes?.name} · {item.role === "teacher" ? "교사" : "학생"}</option>)}
-          </select></label>
-          {active.role === "teacher" && <>
-            <button type="button" className="primary-button" disabled={busy} onClick={createInvite}>학생 초대 링크 만들기</button>
-            {inviteLink && <label>7일 동안 한 번 사용할 수 있는 초대 링크
-              <input readOnly value={inviteLink} onFocus={(event) => event.target.select()} />
-            </label>}
-          </>}
-          {classData?.classId === selected && classData.userId === userId && <>
-            <h2>학급 구성원</h2>
-            <ul>{classData.roster.map((member) => {
-              const account = classData.accounts.find((item) => item.member_id === member.id);
-              return <li key={member.id}>{member.nickname}
-                {account && <> · {account.balance.toLocaleString("ko-KR")} {active.classes?.currency_name}</>}
-              </li>;
-            })}</ul>
-            {active.role === "teacher" && classData.roster.some((member) => member.role === "student") && <form onSubmit={rewardStudent}>
-              <h2>학생 보상 지급</h2>
-              <label>학생 <select name="member" required defaultValue="">
-                <option value="" disabled>학생 선택</option>
-                {classData.roster.filter((member) => member.role === "student").map((member) =>
-                  <option key={member.id} value={member.id}>{member.nickname}</option>
-                )}
-              </select></label>
-              <label>금액 <input name="amount" type="number" min={1} max={1_000_000} step={1} required /></label>
-              <label>사유 <input name="reason" maxLength={240} required /></label>
-              <button className="primary-button" disabled={busy}>지급하기</button>
-            </form>}
-            <h2>학급 상점</h2>
-            {!classData.shopEnabled && <p>이 학급의 상점이 꺼져 있어요.</p>}
-            {active.role === "teacher" && <form onSubmit={addProduct}>
-              <label>상품 이름 <input name="name" maxLength={80} required /></label>
-              <label>가격 <input name="price" type="number" min={1} max={1_000_000} step={1} required /></label>
-              <label>재고 (비워 두면 무제한) <input name="stock" type="number" min={0} max={1_000_000} step={1} /></label>
-              <button className="primary-button" disabled={busy}>상품 등록</button>
-            </form>}
-            {classData.products.length ? <ul>{classData.products.map((product) =>
-              <li key={product.id}>
-                {product.name} · {product.price.toLocaleString("ko-KR")} {active.classes?.currency_name} · {product.stock === null ? "재고 무제한" : `재고 ${product.stock}개`}
-                {active.role === "student" && <button type="button" className="subtle-button" disabled={busy || !classData.shopEnabled || product.stock === 0 || ownBalance < product.price} onClick={() => buyProduct(product)}>
-                  구매하기
-                </button>}
-              </li>
-            )}</ul> : <p>등록된 상품이 없어요.</p>}
-            <h2>최근 거래</h2>
-            {classData.ledger.length ? <ul>{classData.ledger.map((entry) => {
-              const account = classData.accounts.find((item) => item.id === entry.account_id);
-              const owner = classData.roster.find((item) => item.id === account?.member_id);
-              return <li key={entry.id}>{owner && <>{owner.nickname} · </>}{entry.reason} · {entry.amount > 0 ? "+" : ""}{entry.amount.toLocaleString("ko-KR")} {active.classes?.currency_name}</li>;
-            })}</ul> : <p>아직 거래 기록이 없어요.</p>}
-          </>}
-        </section>}
-      </>}
-    </>}
-    <p role="status">{message}</p>
-  </main>;
+      ) : (
+        <>
+          <p>{session.user.email}</p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                const { error } = await supabase.auth.signOut();
+                if (error) throw error;
+              })
+            }
+          >
+            로그아웃
+          </button>
+          <form key={invite ? "join" : "create"} onSubmit={submitClass}>
+            <h2>{invite ? "초대받은 학급에 참여" : "교사로 새 학급 만들기"}</h2>
+            {invite ? (
+              <label>
+                닉네임
+                <input name="nickname" maxLength={32} required />
+              </label>
+            ) : (
+              <>
+                <label>
+                  학급 이름
+                  <input name="name" maxLength={80} required />
+                </label>
+                <label>
+                  화폐 이름
+                  <input name="currency" maxLength={16} defaultValue="별" required />
+                </label>
+              </>
+            )}
+            <button className="primary-button" disabled={busy}>
+              {invite ? "참여하기" : "학급 만들기"}
+            </button>
+          </form>
+          {active && (
+            <section>
+              <label>
+                내 학급
+                <select
+                  value={selected}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setInviteLink("");
+                    setMessage("");
+                    setClassData(null);
+                    setSelected(event.target.value);
+                  }}
+                >
+                  {memberships.map((item) => (
+                    <option key={item.class_id} value={item.class_id}>
+                      {item.classes?.name} · {item.role === "teacher" ? "교사" : "학생"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {active.role === "teacher" && (
+                <>
+                  <button type="button" className="primary-button" disabled={busy} onClick={createInvite}>
+                    학생 초대 링크 만들기
+                  </button>
+                  {inviteLink && (
+                    <label>
+                      7일 동안 한 번 사용할 수 있는 초대 링크
+                      <input readOnly value={inviteLink} onFocus={(event) => event.target.select()} />
+                    </label>
+                  )}
+                </>
+              )}
+              {classData?.classId === selected && classData.userId === userId && classData.revision === revision && (
+                <>
+                  {classData.nationReady && active.role === "teacher" && (
+                    <form key={selected + ":" + classData.preset} onSubmit={applyPreset}>
+                      <h2>우리 반 운영 방식</h2>
+                      <p>현재 사용할 수 있는 상점과 송금 설정이 바뀌어요. 선거와 기관 활동은 아직 준비 중이에요.</p>
+                      <label>
+                        운영 방식
+                        <select name="preset" defaultValue={classData.preset ?? ""} required>
+                          <option value="" disabled>운영 방식 선택</option>
+                          {Object.entries(NATION_PRESETS).map(([value, info]) => (
+                            <option value={value} key={value}>{info.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <button className="primary-button" disabled={busy}>적용하기</button>
+                    </form>
+                  )}
+                  {classData.nationReady ? <Nation refresh={()=>setRevision(v=>v+1)} key={selected+userId} client={supabase} cid={selected} name={active.classes?.name??"우리 반"} currency={currencyName} me={active.id} teacher={active.role==="teacher"} people={classData.roster.filter(m=>m.role==="student")}/> : <p>학급국가 데이터에 연결할 수 없어요. 기존 학급 기능은 계속 사용할 수 있어요.</p>}
+                  <h2>학급 구성원</h2>
+                  <ul>
+                    {classData.roster.map((member) => {
+                      const account = classData.accounts.find((item) => item.member_id === member.id);
+                      return (
+                        <li key={member.id}>
+                          {member.nickname}
+                          {account && <> · {account.balance.toLocaleString("ko-KR")} {currencyName}</>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {active.role === "teacher" && classData.roster.some((member) => member.role === "student") && (
+                    <form onSubmit={rewardStudent}>
+                      <h2>학생 보상 지급</h2>
+                      <label>
+                        학생
+                        <select name="member" required defaultValue="">
+                          <option value="" disabled>
+                            학생 선택
+                          </option>
+                          {classData.roster
+                            .filter((member) => member.role === "student")
+                            .map((member) => (
+                              <option key={member.id} value={member.id}>
+                                {member.nickname}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        금액
+                        <input name="amount" type="number" min={1} max={1_000_000} step={1} required />
+                      </label>
+                      <label>
+                        사유
+                        <input name="reason" maxLength={240} required />
+                      </label>
+                      <button className="primary-button" disabled={busy}>
+                        지급하기
+                      </button>
+                    </form>
+                  )}
+                  {active.role === "student" && classData.transfersEnabled && (
+                    <form onSubmit={transferStudent}>
+                      <h2>학생 간 송금</h2>
+                      <label>
+                        받는 학생
+                        <select name="recipient" required defaultValue="">
+                          <option value="" disabled>
+                            학생 선택
+                          </option>
+                          {classData.roster
+                            .filter((member) => member.role === "student" && member.id !== active.id)
+                            .map((member) => (
+                              <option key={member.id} value={member.id}>
+                                {member.nickname}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        금액
+                        <input name="amount" type="number" min={1} max={1_000_000} step={1} required />
+                      </label>
+                      <button className="primary-button" disabled={busy}>
+                        송금하기
+                      </button>
+                    </form>
+                  )}
+                  <h2>학급 상점</h2>
+                  {!classData.shopEnabled && <p>이 학급의 상점이 꺼져 있어요.</p>}
+                  {active.role === "teacher" && (
+                    <form onSubmit={addProduct}>
+                      <label>
+                        상품 이름
+                        <input name="name" maxLength={80} required />
+                      </label>
+                      <label>
+                        가격
+                        <input name="price" type="number" min={1} max={1_000_000} step={1} required />
+                      </label>
+                      <label>
+                        재고 (비워 두면 무제한)
+                        <input name="stock" type="number" min={0} max={1_000_000} step={1} />
+                      </label>
+                      <button className="primary-button" disabled={busy}>
+                        상품 등록
+                      </button>
+                    </form>
+                  )}
+                  {classData.products.length ? (
+                    <ul>
+                      {classData.products.map((product) => (
+                        <li key={product.id}>
+                          {product.name} · {product.price.toLocaleString("ko-KR")} {currencyName} ·{" "}
+                          {product.stock === null ? "재고 무제한" : `재고 ${product.stock}개`}
+                          {active.role === "student" && (
+                            <button
+                              type="button"
+                              className="subtle-button"
+                              disabled={
+                                busy ||
+                                !classData.shopEnabled ||
+                                product.stock === 0 ||
+                                ownBalance < product.price
+                              }
+                              onClick={() => buyProduct(product)}
+                            >
+                              구매하기
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>등록된 상품이 없어요.</p>
+                  )}
+                  <h2>최근 거래</h2>
+                  {classData.ledger.length ? (
+                    <ul>
+                      {classData.ledger.map((entry) => {
+                        const account = classData.accounts.find((item) => item.id === entry.account_id);
+                        const owner = classData.roster.find((item) => item.id === account?.member_id);
+                        return (
+                          <li key={entry.id}>
+                            {owner && <>{owner.nickname} · </>}
+                            {entry.reason} · {entry.amount > 0 ? "+" : ""}
+                            {entry.amount.toLocaleString("ko-KR")} {currencyName}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p>아직 거래 기록이 없어요.</p>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+        </>
+      )}
+      <p role="status">{message}</p>
+    </main>
+  );
 }
