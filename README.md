@@ -38,7 +38,7 @@ npm run dev
 
 ## Supabase 데이터베이스 준비
 
-1. Supabase 프로젝트에 `supabase/migrations/`의 `0001_schoolnation.sql`, `0002_class_invites.sql`, `0003_purchase_class_scope.sql`을 순서대로 적용합니다. 이미 적용한 마이그레이션은 건너뜁니다.
+1. Supabase 프로젝트에 `supabase/migrations/`의 `0001_schoolnation.sql`, `0002_class_invites.sql`, `0003_purchase_class_scope.sql` 및 후속 파일(0004~0008)을 순서대로 적용합니다. 이미 적용한 마이그레이션은 건너뜁니다.
 2. 이메일 인증을 활성화하고 Auth URL 설정의 허용 목록에 실제 입장 페이지 주소를 추가합니다. 로컬은 `http://localhost:3000/classroom/`, GitHub Pages는 `https://revernus-dev.github.io/SchoolNation/classroom/`입니다.
 3. 로컬에서는 `.env.example`을 복사해 `.env.local`에 프로젝트 URL과 공개 anon 키를 설정합니다. GitHub Pages에서는 저장소 Actions 변수 `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`를 설정하고 배포 워크플로를 실행합니다.
 4. 별도의 테스트 교사·학생 계정으로 학급 생성과 초대 참여를 확인합니다. 교사로 보상을 지급하고 수량 제한이 있는 상품을 등록한 뒤 학생으로 구매합니다. 학생 잔액, 상품 재고, 최근 거래가 바뀌는지 확인합니다.
@@ -68,3 +68,34 @@ npm run dev
 GitHub Pages 워크플로는 `main`에서 정적 사이트를 빌드합니다. 위 Supabase 설정과 마이그레이션을 완료하면 같은 배포에서 학급 입장을 활성화할 수 있습니다.
 
 계정 복구 화면, 실제 학급의 모둠 편집과 예약 작업 관리 화면은 후속 개발 항목입니다.
+
+### 개발 검증: 거래 안정화 및 학급국가 기반
+
+비어 있는 테스트 데이터베이스에 `supabase/migrations/0001`부터 `0008`까지 순서대로 적용합니다.
+`0004`~`0006` 초안을 이미 적용한 환경에는 그대로 다시 실행하지 말고 적용 이력과 스키마를 먼저 비교하세요.
+작업본의 브라우저 UI는 상점·송금 설정을 바꾸는 교사용 운영 방식 선택을 제공합니다.
+학급국가에서 기관·직책·국고와 직업센터, 은행과 정산, 누적 결산을 운영합니다.
+한 공고에 한 명을 채용하고 겸직 시 주급을 합산합니다. 근무 종료 전에 정산하세요.
+정산 주간은 한국 시각 월요일부터입니다. 수동 지급이 기본이며 자동 지급은 금요일 20시(UTC 기준 cron)에 시작하고 미완료 시 토·일 같은 시각에 재시도합니다.
+국고에서 총급여를 먼저 지급하고 소득세를 회수한 뒤 예금 이자를 지급합니다. 국고 부족 시 전체를 취소합니다.
+예금 이자는 정산 직전 원금 기준입니다. 정기 적금은 지급 후 지갑 잔액이 충분하면 이체합니다. 0으로 해지하며 만기 제한은 없습니다.
+소비세는 판매가에 포함되며 판매가 × 세율 ÷ (100 + 세율)의 정수 부분만 국고로 이체합니다. 세금 기능을 꺼도 설정한 세율은 보존합니다.
+체험에서는 햇살 학생으로 지원하고 수동으로 정산합니다. 실제 자동 지급은 Supabase의 pg_cron이 필요합니다.
+기존 예약 작업에 같은 급여나 이자를 중복 등록하지 마세요. 선거 및 기관별 업무는 후속 항목입니다.
+
+```sh
+npm ci
+GITHUB_PAGES=true npm run build
+npm run typecheck
+npm run lint
+```
+
+별도의 로컬 PostgreSQL 검증은 가짜 학급과 계정만 사용합니다. 실제 Supabase에 연결하지 않습니다.
+실제 접속 두 개로 같은 요청이 대기 후 같은 결과를 받는지, 잔액·재고·거래 기록이 한 번만 변하는지 테스트합니다.
+인증 세션과 pg_cron 등록은 테스트용 대체를 사용하므로 배포 전 실제 Supabase의 로그인·초대 링크·예약 실행은 별도로 확인해야 합니다.
+
+```sh
+cd tests/sql
+npm ci
+npm run verify
+```
