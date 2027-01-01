@@ -1,4 +1,5 @@
 "use client";
+import { Wordmark, Campus } from "./school-visuals";
 import Nation from "./nation";
 
 import { createClient, type Session } from "@supabase/supabase-js";
@@ -39,7 +40,10 @@ function formatError(raw?: string) {
   return raw;
 }
 
+const views = ["학급국가", "구성원", "상점", "거래 내역"] as const;
+
 export default function ClassAccess() {
+  const [view, setView] = useState<typeof views[number]>("학급국가");
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(!supabase);
   const [invite, setInvite] = useState("");
@@ -91,6 +95,7 @@ export default function ClassAccess() {
         pendingKeysRef.current = {};
         setMessage("");
         setSelected("");
+        setView("학급국가");
         setInviteLink("");
       }
       setSession(nextSession);
@@ -229,6 +234,7 @@ export default function ClassAccess() {
         setInvite("");
       }
       await refreshMemberships(userId!, undefined, data as string);
+      setView("학급국가");
       setMessage("학급 공간이 준비됐어요.");
     });
   }
@@ -344,19 +350,24 @@ export default function ClassAccess() {
   }
 
   return (
-    <main className="class-access">
-      <a href="../">← SchoolNation 체험</a>
-      <h1>우리 반 입장</h1>
+    <main className={session ? "class-access" : "class-access login"}>
+      <header className="access-top">
+        <a href="../"><Wordmark /></a>
+        <a href="../">체험판으로 돌아가기</a>
+      </header>
+      {!session && <div className="login-cover"><Campus /></div>}
+      <h1>{active?.classes?.name ?? "우리 반 입장"}</h1>
       {!supabase ? (
         <p>학급 서비스 연결을 준비 중이에요.</p>
       ) : !ready ? (
         <p>로그인 상태 확인 중…</p>
       ) : !session ? (
-        <form onSubmit={sendLogin}>
+        <form className="login-form" onSubmit={sendLogin}>
           <h2>{invite ? "초대받은 학생 로그인" : "이메일 로그인"}</h2>
+          <p>이메일로 받은 로그인 링크를 지금 사용 중인 브라우저에서 열어 주세요.</p>
           <label>
             이메일
-            <input name="email" type="email" autoComplete="email" required />
+            <input name="email" placeholder="name@example.com" type="email" autoComplete="email" required />
           </label>
           <button className="primary-button" disabled={busy}>
             로그인 링크 보내기
@@ -364,231 +375,255 @@ export default function ClassAccess() {
         </form>
       ) : (
         <>
-          <p>{session.user.email}</p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                const { error } = await supabase.auth.signOut();
-                if (error) throw error;
-              })
-            }
-          >
-            로그아웃
-          </button>
-          <form key={invite ? "join" : "create"} onSubmit={submitClass}>
-            <h2>{invite ? "초대받은 학급에 참여" : "교사로 새 학급 만들기"}</h2>
-            {invite ? (
-              <label>
-                닉네임
-                <input name="nickname" maxLength={32} required />
-              </label>
-            ) : (
-              <>
-                <label>
-                  학급 이름
-                  <input name="name" maxLength={80} required />
-                </label>
-                <label>
-                  화폐 이름
-                  <input name="currency" maxLength={16} defaultValue="별" required />
-                </label>
-              </>
-            )}
-            <button className="primary-button" disabled={busy}>
-              {invite ? "참여하기" : "학급 만들기"}
+          <div className="session-row">
+            <span>{session.user.email}</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  const { error } = await supabase.auth.signOut();
+                  if (error) throw error;
+                })
+              }
+            >
+              로그아웃
             </button>
-          </form>
-          {active && (
-            <section>
-              <label>
-                내 학급
-                <select
-                  value={selected}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setInviteLink("");
-                    setMessage("");
-                    setClassData(null);
-                    setSelected(event.target.value);
-                  }}
-                >
-                  {memberships.map((item) => (
-                    <option key={item.class_id} value={item.class_id}>
-                      {item.classes?.name} · {item.role === "teacher" ? "교사" : "학생"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {active.role === "teacher" && (
+          </div>
+          <details className="create-class" key={invite || active?.id || "empty"} open={!!invite || !active}>
+            <summary>{invite ? "초대받은 학급에 참여" : "교사로 새 학급 만들기"}</summary>
+            <form key={invite ? "join" : "create"} onSubmit={submitClass}>
+              {invite ? (
+                <label>
+                  닉네임
+                  <input name="nickname" maxLength={32} required />
+                </label>
+              ) : (
                 <>
-                  <button type="button" className="primary-button" disabled={busy} onClick={createInvite}>
-                    학생 초대 링크 만들기
-                  </button>
-                  {inviteLink && (
-                    <label>
-                      7일 동안 한 번 사용할 수 있는 초대 링크
-                      <input readOnly value={inviteLink} onFocus={(event) => event.target.select()} />
-                    </label>
-                  )}
+                  <label>
+                    학급 이름
+                    <input name="name" maxLength={80} required />
+                  </label>
+                  <label>
+                    화폐 이름
+                    <input name="currency" maxLength={16} defaultValue="별" required />
+                  </label>
                 </>
               )}
+              <button className="primary-button" disabled={busy}>
+                {invite ? "참여하기" : "학급 만들기"}
+              </button>
+            </form>
+          </details>
+          {active && (
+            <section key={active.id}>
+              <div className="class-switcher">
+                <label>
+                  내 학급
+                  <select
+                    value={selected}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setInviteLink("");
+                      setMessage("");
+                      setClassData(null);
+                      setSelected(event.target.value);
+                      setView("학급국가");
+                    }}
+                  >
+                    {memberships.map((item) => (
+                      <option key={item.class_id} value={item.class_id}>
+                        {item.classes?.name} · {item.role === "teacher" ? "교사" : "학생"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {active.role === "teacher" && (
+                  <>
+                    <button type="button" className="primary-button" disabled={busy} onClick={createInvite}>
+                      학생 초대 링크 만들기
+                    </button>
+                    {inviteLink && (
+                      <label>
+                        7일 동안 한 번 사용할 수 있는 초대 링크
+                        <input readOnly value={inviteLink} onFocus={(event) => event.target.select()} />
+                      </label>
+                    )}
+                  </>
+                )}
+              </div>
               {classData?.classId === selected && classData.userId === userId && classData.revision === revision && (
                 <>
-                  {classData.nationReady && active.role === "teacher" && (
-                    <form key={selected + ":" + classData.preset} onSubmit={applyPreset}>
-                      <h2>우리 반 운영 방식</h2>
-                      <p>현재 사용할 수 있는 상점과 송금 설정이 바뀌어요. 선거와 기관 활동은 아직 준비 중이에요.</p>
-                      <label>
-                        운영 방식
-                        <select name="preset" defaultValue={classData.preset ?? ""} required>
-                          <option value="" disabled>운영 방식 선택</option>
-                          {Object.entries(NATION_PRESETS).map(([value, info]) => (
-                            <option value={value} key={value}>{info.label}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <button className="primary-button" disabled={busy}>적용하기</button>
-                    </form>
-                  )}
-                  {classData.nationReady ? <Nation refresh={()=>setRevision(v=>v+1)} key={selected+userId} client={supabase} cid={selected} name={active.classes?.name??"우리 반"} currency={currencyName} me={active.id} teacher={active.role==="teacher"} people={classData.roster.filter(m=>m.role==="student")}/> : <p>학급국가 데이터에 연결할 수 없어요. 기존 학급 기능은 계속 사용할 수 있어요.</p>}
-                  <h2>학급 구성원</h2>
-                  <ul>
-                    {classData.roster.map((member) => {
-                      const account = classData.accounts.find((item) => item.member_id === member.id);
-                      return (
-                        <li key={member.id}>
-                          {member.nickname}
-                          {account && <> · {account.balance.toLocaleString("ko-KR")} {currencyName}</>}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {active.role === "teacher" && classData.roster.some((member) => member.role === "student") && (
-                    <form onSubmit={rewardStudent}>
-                      <h2>학생 보상 지급</h2>
-                      <label>
-                        학생
-                        <select name="member" required defaultValue="">
-                          <option value="" disabled>
-                            학생 선택
-                          </option>
-                          {classData.roster
-                            .filter((member) => member.role === "student")
-                            .map((member) => (
-                              <option key={member.id} value={member.id}>
-                                {member.nickname}
-                              </option>
-                            ))}
-                        </select>
-                      </label>
-                      <label>
-                        금액
-                        <input name="amount" type="number" min={1} max={1_000_000} step={1} required />
-                      </label>
-                      <label>
-                        사유
-                        <input name="reason" maxLength={240} required />
-                      </label>
-                      <button className="primary-button" disabled={busy}>
-                        지급하기
-                      </button>
-                    </form>
-                  )}
-                  {active.role === "student" && classData.transfersEnabled && (
-                    <form onSubmit={transferStudent}>
-                      <h2>학생 간 송금</h2>
-                      <label>
-                        받는 학생
-                        <select name="recipient" required defaultValue="">
-                          <option value="" disabled>
-                            학생 선택
-                          </option>
-                          {classData.roster
-                            .filter((member) => member.role === "student" && member.id !== active.id)
-                            .map((member) => (
-                              <option key={member.id} value={member.id}>
-                                {member.nickname}
-                              </option>
-                            ))}
-                        </select>
-                      </label>
-                      <label>
-                        금액
-                        <input name="amount" type="number" min={1} max={1_000_000} step={1} required />
-                      </label>
-                      <button className="primary-button" disabled={busy}>
-                        송금하기
-                      </button>
-                    </form>
-                  )}
-                  <h2>학급 상점</h2>
-                  {!classData.shopEnabled && <p>이 학급의 상점이 꺼져 있어요.</p>}
-                  {active.role === "teacher" && (
-                    <form onSubmit={addProduct}>
-                      <label>
-                        상품 이름
-                        <input name="name" maxLength={80} required />
-                      </label>
-                      <label>
-                        가격
-                        <input name="price" type="number" min={1} max={1_000_000} step={1} required />
-                      </label>
-                      <label>
-                        재고 (비워 두면 무제한)
-                        <input name="stock" type="number" min={0} max={1_000_000} step={1} />
-                      </label>
-                      <button className="primary-button" disabled={busy}>
-                        상품 등록
-                      </button>
-                    </form>
-                  )}
-                  {classData.products.length ? (
+                  <nav className="views" aria-label="학급 메뉴">
+                    {views.map(label => (
+                      <button key={label} type="button" aria-pressed={view === label}
+                        onClick={() => setView(label)}>{label}</button>
+                    ))}
+                  </nav>
+                  <div hidden={view !== "학급국가"}>
+                    {classData.nationReady && active.role === "teacher" && (
+                      <details className="preset">
+                        <summary>우리 반 운영 방식</summary>
+                        <form key={selected + ":" + classData.preset} onSubmit={applyPreset}>
+                          <p>현재 사용할 수 있는 상점과 송금 설정이 바뀌어요. 선거와 기관 활동은 아직 준비 중이에요.</p>
+                          <label>
+                            운영 방식
+                            <select name="preset" defaultValue={classData.preset ?? ""} required>
+                              <option value="" disabled>운영 방식 선택</option>
+                              {Object.entries(NATION_PRESETS).map(([value, info]) => (
+                                <option value={value} key={value}>{info.label}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <button className="primary-button" disabled={busy}>적용하기</button>
+                        </form>
+                      </details>
+                    )}
+                    {classData.nationReady ? <Nation refresh={()=>setRevision(v=>v+1)} key={selected+userId} client={supabase} cid={selected} name={active.classes?.name??"우리 반"} currency={currencyName} me={active.id} teacher={active.role==="teacher"} people={classData.roster.filter(m=>m.role==="student")}/> : <p>학급국가 데이터에 연결할 수 없어요. 기존 학급 기능은 계속 사용할 수 있어요.</p>}
+                  </div>
+                  <div className="class-panel" hidden={view !== "구성원"}>
+                    <h2>학급 구성원 · {classData.roster.length}명</h2>
                     <ul>
-                      {classData.products.map((product) => (
-                        <li key={product.id}>
-                          {product.name} · {product.price.toLocaleString("ko-KR")} {currencyName} ·{" "}
-                          {product.stock === null ? "재고 무제한" : `재고 ${product.stock}개`}
-                          {active.role === "student" && (
-                            <button
-                              type="button"
-                              className="subtle-button"
-                              disabled={
-                                busy ||
-                                !classData.shopEnabled ||
-                                product.stock === 0 ||
-                                ownBalance < product.price
-                              }
-                              onClick={() => buyProduct(product)}
-                            >
-                              구매하기
-                            </button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p>등록된 상품이 없어요.</p>
-                  )}
-                  <h2>최근 거래</h2>
-                  {classData.ledger.length ? (
-                    <ul>
-                      {classData.ledger.map((entry) => {
-                        const account = classData.accounts.find((item) => item.id === entry.account_id);
-                        const owner = classData.roster.find((item) => item.id === account?.member_id);
+                      {classData.roster.map((member) => {
+                        const account = classData.accounts.find((item) => item.member_id === member.id);
                         return (
-                          <li key={entry.id}>
-                            {owner && <>{owner.nickname} · </>}
-                            {entry.reason} · {entry.amount > 0 ? "+" : ""}
-                            {entry.amount.toLocaleString("ko-KR")} {currencyName}
+                          <li key={member.id}>
+                            <span>{member.nickname}</span>
+                            {account && <strong>{account.balance.toLocaleString("ko-KR")} {currencyName}</strong>}
                           </li>
                         );
                       })}
                     </ul>
-                  ) : (
-                    <p>아직 거래 기록이 없어요.</p>
-                  )}
+                    {active.role === "teacher" && classData.roster.some((member) => member.role === "student") && (
+                      <form onSubmit={rewardStudent}>
+                        <h2>학생 보상 지급</h2>
+                        <label>
+                          학생
+                          <select name="member" required defaultValue="">
+                            <option value="" disabled>
+                              학생 선택
+                            </option>
+                            {classData.roster
+                              .filter((member) => member.role === "student")
+                              .map((member) => (
+                                <option key={member.id} value={member.id}>
+                                  {member.nickname}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <label>
+                          금액
+                          <input name="amount" type="number" min={1} max={1_000_000} step={1} required />
+                        </label>
+                        <label>
+                          사유
+                          <input name="reason" maxLength={240} required />
+                        </label>
+                        <button className="primary-button" disabled={busy}>
+                          지급하기
+                        </button>
+                      </form>
+                    )}
+                    {active.role === "student" && classData.transfersEnabled && (
+                      <form onSubmit={transferStudent}>
+                        <h2>학생 간 송금</h2>
+                        <label>
+                          받는 학생
+                          <select name="recipient" required defaultValue="">
+                            <option value="" disabled>
+                              학생 선택
+                            </option>
+                            {classData.roster
+                              .filter((member) => member.role === "student" && member.id !== active.id)
+                              .map((member) => (
+                                <option key={member.id} value={member.id}>
+                                  {member.nickname}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <label>
+                          금액
+                          <input name="amount" type="number" min={1} max={1_000_000} step={1} required />
+                        </label>
+                        <button className="primary-button" disabled={busy}>
+                          송금하기
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                  <div className="class-panel" hidden={view !== "상점"}>
+                    <h2>학급 상점</h2>
+                    {!classData.shopEnabled && <p>이 학급의 상점이 꺼져 있어요.</p>}
+                    {active.role === "teacher" && (
+                      <form onSubmit={addProduct}>
+                        <label>
+                          상품 이름
+                          <input name="name" maxLength={80} required />
+                        </label>
+                        <label>
+                          가격
+                          <input name="price" type="number" min={1} max={1_000_000} step={1} required />
+                        </label>
+                        <label>
+                          재고 (비워 두면 무제한)
+                          <input name="stock" type="number" min={0} max={1_000_000} step={1} />
+                        </label>
+                        <button className="primary-button" disabled={busy}>
+                          상품 등록
+                        </button>
+                      </form>
+                    )}
+                    {classData.products.length ? (
+                      <ul>
+                        {classData.products.map((product) => (
+                          <li key={product.id}>
+                            <span>{product.name} · {product.price.toLocaleString("ko-KR")} {currencyName} ·{" "}
+                            {product.stock === null ? "재고 무제한" : `재고 ${product.stock}개`}</span>
+                            {active.role === "student" && (
+                              <button
+                                type="button"
+                                className="subtle-button"
+                                disabled={
+                                  busy ||
+                                  !classData.shopEnabled ||
+                                  product.stock === 0 ||
+                                  ownBalance < product.price
+                                }
+                                onClick={() => buyProduct(product)}
+                              >
+                                구매하기
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p>등록된 상품이 없어요.</p>
+                    )}
+                  </div>
+                  <div className="class-panel" hidden={view !== "거래 내역"}>
+                    <h2>최근 거래</h2>
+                    {classData.ledger.length ? (
+                      <ul>
+                        {classData.ledger.map((entry) => {
+                          const account = classData.accounts.find((item) => item.id === entry.account_id);
+                          const owner = classData.roster.find((item) => item.id === account?.member_id);
+                          return (
+                            <li key={entry.id}>
+                              <span>{owner && <>{owner.nickname} · </>}
+                              {entry.reason}</span>
+                              <strong className={entry.amount < 0 ? "negative" : "positive"}>{entry.amount > 0 ? "+" : ""}
+                              {entry.amount.toLocaleString("ko-KR")} {currencyName}</strong>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <p>아직 거래 기록이 없어요.</p>
+                    )}
+                  </div>
                 </>
               )}
             </section>
