@@ -508,7 +508,7 @@ export default function Nation(props: Props) {
             : "　현재 맡은 직책이 없어요."}
         </article>
       )}
-      <nav>
+      <nav aria-label="학급국가 메뉴">
         {[
           "헌법",
           "국가기관",
@@ -754,11 +754,14 @@ export default function Nation(props: Props) {
               세입 {money(revenue)} · 세출 {money(expense)} · 차액{" "}
               {money(revenue - expense)}
             </p>
-            {Object.entries(kinds).map(([k, label]) => (
-              <p key={k}>
-                {label}　<strong>{money(sum(k))}</strong>
-              </p>
-            ))}
+            <dl className="totals">
+              {Object.entries(kinds).map(([k, label]) => (
+                <div key={k}>
+                  <dt>{label}</dt>
+                  <dd>{money(sum(k))}</dd>
+                </div>
+              ))}
+            </dl>
             <p>
               화폐 발행·회수는 세입과 세출에서 제외해요. 예산 반납은 세출에서
               차감해요.
