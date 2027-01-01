@@ -40,12 +40,28 @@ function formatError(raw?: string) {
   return raw;
 }
 
+// Supabase may return errors in the fragment or query. Never display URL text.
+function loginError(address: URL) {
+  const fragment = new URLSearchParams(address.hash.slice(1));
+  const sources = [fragment, address.searchParams];
+  const keys = ["error", "error_code", "error_description"];
+  if (!sources.some(source => keys.some(key => source.has(key)))) return "";
+  const expired = sources.some(source =>
+    source.get("error_code") === "otp_expired" ||
+    /expired|already used/i.test(source.get("error_description") ?? "")
+  );
+  return expired
+    ? "이미 사용했거나 만료된 링크예요. 메일을 처음 열었던 브라우저에서 학급 입장 페이지를 확인해 주세요. 로그인이 안 되어 있으면 새 링크를 요청해 주세요."
+    : "로그인 링크를 확인할 수 없어요. 가장 최근에 받은 메일의 링크를 한 번만 열어 주세요.";
+}
+
 const views = ["학급국가", "구성원", "상점", "거래 내역"] as const;
 
 export default function ClassAccess() {
   const [view, setView] = useState<typeof views[number]>("학급국가");
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(!supabase);
+  const [waitingForMail, setWaitingForMail] = useState(false);
   const [invite, setInvite] = useState("");
   const [membershipData, setMembershipData] = useState<{ userId: string; rows: Membership[] } | null>(null);
   const [selected, setSelected] = useState("");
@@ -77,22 +93,26 @@ export default function ClassAccess() {
   }
 
   useEffect(() => {
-    const params = new URL(window.location.href).searchParams;
+    const address = new URL(window.location.href);
+    const params = address.searchParams;
     // Client URL is unavailable during the static HTML render.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setInvite(params.get("invite") ?? "");
-    const authError = params.get("error_description") ?? params.get("error");
-    if (authError) setMessage(authError);
+    const authError = loginError(address);
 
     if (!supabase) return;
+    const auth = supabase.auth;
     let activeEffect = true;
+    let version = 0;
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    function syncSession(nextSession: Session | null) {
       if (!activeEffect) return;
+      version++;
       const nextUserId = nextSession?.user.id ?? null;
       if (authUserRef.current !== nextUserId) {
         authUserRef.current = nextUserId;
         pendingKeysRef.current = {};
+        setWaitingForMail(false);
         setMessage("");
         setSelected("");
         setView("학급국가");
@@ -100,10 +120,38 @@ export default function ClassAccess() {
       }
       setSession(nextSession);
       setReady(true);
+    }
+
+    const { data: { subscription } } = auth.onAuthStateChange((event, nextSession) => {
+      if (!activeEffect) return;
+      syncSession(nextSession);
+      if (event === "INITIAL_SESSION" && authError) {
+        // Let the SDK finish processing the callback before cleaning the URL.
+        const clean = new URL(window.location.href);
+        for (const key of ["error", "error_code", "error_description"]) clean.searchParams.delete(key);
+        clean.hash = "";
+        window.history.replaceState(window.history.state, "", clean);
+        if (!nextSession) setMessage(authError);
+      }
     });
 
+    // A mail app may open another tab while the original tab is suspended.
+    async function onReturn() {
+      if (document.visibilityState !== "visible" || authUserRef.current) return;
+      const atStart = version;
+      try {
+        const { data } = await auth.getSession();
+        if (activeEffect && version === atStart && data.session) syncSession(data.session);
+      } catch {
+        // A delayed foreground check must not supersede the SDK's auth events.
+      }
+    }
+    window.addEventListener("pageshow", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
     return () => {
       activeEffect = false;
+      window.removeEventListener("pageshow", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
       subscription.unsubscribe();
     };
   }, []);
@@ -207,7 +255,7 @@ export default function ClassAccess() {
         options: { emailRedirectTo: redirectUrl.toString() },
       });
       if (error) throw error;
-      setMessage("이메일로 로그인 링크를 보냈어요. 같은 브라우저에서 링크를 열어 주세요.");
+      if (!authUserRef.current) setWaitingForMail(true);
     });
   }
 
@@ -356,15 +404,27 @@ export default function ClassAccess() {
         <a href="../">체험판으로 돌아가기</a>
       </header>
       {!session && <div className="login-cover"><Campus /></div>}
-      <h1>{active?.classes?.name ?? "우리 반 입장"}</h1>
+      <h1>{active?.classes?.name ?? (session ? "로그인 완료" : "우리 반 입장")}</h1>
       {!supabase ? (
         <p>학급 서비스 연결을 준비 중이에요.</p>
       ) : !ready ? (
         <p>로그인 상태 확인 중…</p>
+      ) : !session && waitingForMail ? (
+        <section className="login-form" aria-label="인증 메일 안내">
+          <h2 role="status">로그인 링크를 보냈어요</h2>
+          <p>가장 최근 메일의 링크를 한 번만 열어 주세요. 로그인한 화면에서 바로 학급을 만들거나 참여할 수 있어요.</p>
+          <p>메일 앱에서만 로그인됐다면 그 창에서 계속 이용해 주세요. Safari에서 이용하려면 새 링크를 처음부터 Safari로 열어 주세요.</p>
+          <button className="primary-button" onClick={() => window.location.reload()}>
+            이 브라우저의 로그인 상태 확인
+          </button>
+          <button className="subtle-button" onClick={() => setWaitingForMail(false)}>
+            이메일 다시 입력
+          </button>
+        </section>
       ) : !session ? (
         <form className="login-form" onSubmit={sendLogin}>
           <h2>{invite ? "초대받은 학생 로그인" : "이메일 로그인"}</h2>
-          <p>이메일로 받은 로그인 링크를 지금 사용 중인 브라우저에서 열어 주세요.</p>
+          <p>로그인 링크는 한 번만 쓸 수 있어요. 메일에서 링크를 길게 눌러 이 브라우저로 열어 주세요.</p>
           <label>
             이메일
             <input name="email" placeholder="name@example.com" type="email" autoComplete="email" required />
@@ -390,6 +450,9 @@ export default function ClassAccess() {
               로그아웃
             </button>
           </div>
+          {!active && membershipData?.userId === userId && !invite && (
+            <p>교사는 아래에서 새 학급을 만들 수 있어요. 학생은 선생님이 보낸 학급 초대 링크를 이 브라우저에서 열어 주세요.</p>
+          )}
           <details className="create-class" key={invite || active?.id || "empty"} open={!!invite || !active}>
             <summary>{invite ? "초대받은 학급에 참여" : "교사로 새 학급 만들기"}</summary>
             <form key={invite ? "join" : "create"} onSubmit={submitClass}>
