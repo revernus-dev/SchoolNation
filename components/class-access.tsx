@@ -62,6 +62,8 @@ export default function ClassAccess() {
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(!supabase);
   const [waitingForMail, setWaitingForMail] = useState(false);
+  const [mailLimited, setMailLimited] = useState(false);
+  const checkLogin = useRef<(() => Promise<void>) | null>(null);
   const [invite, setInvite] = useState("");
   const [membershipData, setMembershipData] = useState<{ userId: string; rows: Membership[] } | null>(null);
   const [selected, setSelected] = useState("");
@@ -113,6 +115,7 @@ export default function ClassAccess() {
         authUserRef.current = nextUserId;
         pendingKeysRef.current = {};
         setWaitingForMail(false);
+        setMailLimited(false);
         setMessage("");
         setSelected("");
         setView("학급국가");
@@ -136,20 +139,26 @@ export default function ClassAccess() {
     });
 
     // A mail app may open another tab while the original tab is suspended.
-    async function onReturn() {
+    async function checkSession(manual = false) {
       if (document.visibilityState !== "visible" || authUserRef.current) return;
       const atStart = version;
       try {
-        const { data } = await auth.getSession();
-        if (activeEffect && version === atStart && data.session) syncSession(data.session);
+        const { data, error } = await auth.getSession();
+        if (!activeEffect || version !== atStart) return;
+        if (error) throw error;
+        if (data.session) syncSession(data.session);
+        else if (manual) setMessage("이 브라우저에는 아직 로그인 정보가 없어요. 메일에서 처음 열린 탭에 ‘로그아웃’이 보이면 그 탭에서 계속 이용해 주세요.");
       } catch {
-        // A delayed foreground check must not supersede the SDK's auth events.
+        if (activeEffect && manual && version === atStart) setMessage("로그인 상태를 확인하지 못했어요. 인터넷 연결을 확인해 주세요.");
       }
     }
+    const onReturn = () => checkSession();
+    checkLogin.current = () => checkSession(true);
     window.addEventListener("pageshow", onReturn);
     document.addEventListener("visibilitychange", onReturn);
     return () => {
       activeEffect = false;
+      checkLogin.current = null;
       window.removeEventListener("pageshow", onReturn);
       document.removeEventListener("visibilitychange", onReturn);
       subscription.unsubscribe();
@@ -254,8 +263,17 @@ export default function ClassAccess() {
         email,
         options: { emailRedirectTo: redirectUrl.toString() },
       });
+      if (authUserRef.current) return;
+      if (error?.code === "over_email_send_rate_limit") {
+        setMailLimited(true);
+        return;
+      }
+      if (error?.status === 429) {
+        setMessage("요청이 너무 많아 메일을 보내지 못했어요. 잠시 후에 다시 시도해 주세요.");
+        return;
+      }
       if (error) throw error;
-      if (!authUserRef.current) setWaitingForMail(true);
+      setWaitingForMail(true);
     });
   }
 
@@ -409,22 +427,32 @@ export default function ClassAccess() {
         <p>학급 서비스 연결을 준비 중이에요.</p>
       ) : !ready ? (
         <p>로그인 상태 확인 중…</p>
-      ) : !session && waitingForMail ? (
+      ) : !session && (waitingForMail || mailLimited) ? (
         <section className="login-form" aria-label="인증 메일 안내">
-          <h2 role="status">로그인 링크를 보냈어요</h2>
-          <p>가장 최근 메일의 링크를 한 번만 열어 주세요. 로그인한 화면에서 바로 학급을 만들거나 참여할 수 있어요.</p>
-          <p>메일 앱에서만 로그인됐다면 그 창에서 계속 이용해 주세요. Safari에서 이용하려면 새 링크를 처음부터 Safari로 열어 주세요.</p>
-          <button className="primary-button" onClick={() => window.location.reload()}>
+          {mailLimited ? (
+            <>
+              <h2 role="status">메일 발송 한도에 도달했어요</h2>
+              <p>이번에는 새 메일이 발송되지 않았어요. 이미 로그인한 탭이 없다면 마지막 발송에서 한 시간 정도 지난 후 다시 시도해 주세요.</p>
+            </>
+          ) : (
+            <>
+              <h2 role="status">로그인 링크를 보냈어요</h2>
+              <p>가장 최근에 받은 메일의 링크를 한 번만 열어 주세요. 로그인한 탭에서 학급 만들기나 참여를 계속해 주세요.</p>
+            </>
+          )}
+          <button className="primary-button" disabled={busy} onClick={() => void checkLogin.current?.()}>
             이 브라우저의 로그인 상태 확인
           </button>
-          <button className="subtle-button" onClick={() => setWaitingForMail(false)}>
-            이메일 다시 입력
-          </button>
+          <button className="subtle-button" disabled={busy} onClick={() => {
+            setWaitingForMail(false);
+            setMailLimited(false);
+            setMessage("");
+          }}>이메일 다시 입력</button>
         </section>
       ) : !session ? (
         <form className="login-form" onSubmit={sendLogin}>
           <h2>{invite ? "초대받은 학생 로그인" : "이메일 로그인"}</h2>
-          <p>로그인 링크는 한 번만 쓸 수 있어요. 메일에서 링크를 길게 눌러 이 브라우저로 열어 주세요.</p>
+          <p>메일 링크는 한 번만 쓸 수 있어요. iPhone에서는 새 메일의 링크를 복사해 이 Safari 탭의 주소창에서 열어 주세요.</p>
           <label>
             이메일
             <input name="email" placeholder="name@example.com" type="email" autoComplete="email" required />
