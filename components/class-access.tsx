@@ -1,5 +1,6 @@
 "use client";
 import { Wordmark, Campus } from "./school-visuals";
+import StudentAccounts from "./student-accounts";
 import Nation from "./nation";
 
 import { createClient, type Session } from "@supabase/supabase-js";
@@ -34,9 +35,6 @@ type ClassData = {
 
 function formatError(raw?: string) {
   if (!raw) return "요청을 완료하지 못했어요.";
-  if (raw.includes("초대") && /만료|이미 사용/.test(raw)) {
-    return `${raw} 담임 선생님께 새 초대 링크를 요청해 주세요.`;
-  }
   return raw;
 }
 
@@ -52,7 +50,7 @@ function loginError(address: URL) {
   );
   return expired
     ? "이미 사용했거나 만료된 링크예요. 메일을 처음 열었던 브라우저에서 학급 입장 페이지를 확인해 주세요. 로그인이 안 되어 있으면 새 링크를 요청해 주세요."
-    : "로그인 링크를 확인할 수 없어요. 가장 최근에 받은 메일의 링크를 한 번만 열어 주세요.";
+    : "로그인을 마치지 못했어요. 이 화면에서 로그인 방식을 다시 선택해 주세요.";
 }
 
 const views = ["학급국가", "구성원", "상점", "거래 내역"] as const;
@@ -64,12 +62,12 @@ export default function ClassAccess() {
   const [waitingForMail, setWaitingForMail] = useState(false);
   const [mailLimited, setMailLimited] = useState(false);
   const checkLogin = useRef<(() => Promise<void>) | null>(null);
-  const [invite, setInvite] = useState("");
+  const [mode, setMode] = useState<"teacher" | "student">("teacher");
+  const [access, setAccess] = useState<{ id: string; teacher: boolean; master: boolean; classes?: number; students?: number } | null>(null);
   const [membershipData, setMembershipData] = useState<{ userId: string; rows: Membership[] } | null>(null);
   const [selected, setSelected] = useState("");
   const [classData, setClassData] = useState<ClassData | null>(null);
   const [message, setMessage] = useState("");
-  const [inviteLink, setInviteLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const authUserRef = useRef<string | null>(null);
@@ -96,10 +94,6 @@ export default function ClassAccess() {
 
   useEffect(() => {
     const address = new URL(window.location.href);
-    const params = address.searchParams;
-    // Client URL is unavailable during the static HTML render.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setInvite(params.get("invite") ?? "");
     const authError = loginError(address);
 
     if (!supabase) return;
@@ -119,7 +113,10 @@ export default function ClassAccess() {
         setMessage("");
         setSelected("");
         setView("학급국가");
-        setInviteLink("");
+        setAccess(null);
+        setMembershipData(null);
+        setClassData(null);
+        setMode("teacher");
       }
       setSession(nextSession);
       setReady(true);
@@ -167,6 +164,8 @@ export default function ClassAccess() {
 
   async function refreshMemberships(id: string, isCurrent = () => true, preferred = "") {
     if (!supabase) return;
+    const flags = await supabase.rpc("school_access");
+    if (flags.error) throw flags.error;
     const { data, error } = await supabase
       .from("class_members")
       .select("id, class_id, role, classes(name, currency_name)")
@@ -176,6 +175,7 @@ export default function ClassAccess() {
       .returns<Membership[]>();
     if (error) throw error;
     if (!isCurrent() || authUserRef.current !== id) return;
+    setAccess({ ...flags.data, id });
     setMembershipData({ userId: id, rows: data });
     setSelected((current) =>
       data.find((item) => item.class_id === (preferred || current))?.class_id ??
@@ -193,7 +193,7 @@ export default function ClassAccess() {
     return () => {
       current = false;
     };
-  }, [userId]);
+  }, [userId, session?.access_token]);
 
   useEffect(() => {
     if (!supabase || !userId || !selected) return;
@@ -253,15 +253,53 @@ export default function ClassAccess() {
     }
   }
 
+  function googleLogin() {
+    void run(async () => {
+      const settings = await fetch(url + "/auth/v1/settings", { headers: { apikey: key! }, cache: "no-store" });
+      if (!settings.ok) throw Error("Google 로그인 설정을 확인할 수 없어요. 다시 시도해 주세요.");
+      if (!(await settings.json()).external?.google) {
+        setMessage("Google 로그인 연결을 준비 중이에요. 기존 교사 계정은 아래 이메일 로그인으로 이용할 수 있어요.");
+        return;
+      }
+      const { error } = await supabase!.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: window.location.origin + window.location.pathname,
+          queryParams: { prompt: "select_account" } },
+      });
+      if (error) throw Error("Google 로그인을 시작하지 못했어요. 잠시 후 다시 시도해 주세요.");
+    });
+  }
+
+  function studentLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const code = String(fields.get("code")).trim().toLowerCase();
+    const login = String(fields.get("login")).trim().toLowerCase();
+    const password = String(fields.get("password")).trim();
+    void run(async () => {
+      if (!/^[0-9a-f]{10}$/.test(code) || !/^[a-z0-9]{1,16}$/.test(login)) {
+        throw Error("학급 코드 10자리와 학생 아이디를 확인해 주세요.");
+      }
+      const { data, error } = await supabase!.auth.signInWithPassword({
+        email: code + "." + login + "@students.schoolnation.invalid", password,
+      });
+      if (error?.status === 429) throw Error("로그인 시도가 많아요. 잠시 후 다시 시도해 주세요.");
+      if (error || !data.user) throw Error("학급 코드, 아이디 또는 비밀번호가 맞지 않아요. 잊어버렸다면 선생님께 알려 주세요.");
+      if (data.user.app_metadata.school_login !== login || !data.user.app_metadata.school_class) {
+        await supabase!.auth.signOut({ scope: "local" });
+        throw Error("선생님이 발급한 계정으로 로그인해 주세요.");
+      }
+    });
+  }
+
   function sendLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const email = String(new FormData(event.currentTarget).get("email")).trim();
     void run(async () => {
       const redirectUrl = new URL(window.location.pathname, window.location.origin);
-      if (invite) redirectUrl.searchParams.set("invite", invite);
       const { error } = await supabase!.auth.signInWithOtp({
         email,
-        options: { emailRedirectTo: redirectUrl.toString() },
+        options: { emailRedirectTo: redirectUrl.toString(), shouldCreateUser: false },
       });
       if (authUserRef.current) return;
       if (error?.code === "over_email_send_rate_limit") {
@@ -272,7 +310,7 @@ export default function ClassAccess() {
         setMessage("요청이 너무 많아 메일을 보내지 못했어요. 잠시 후에 다시 시도해 주세요.");
         return;
       }
-      if (error) throw error;
+      if (error) throw Error("기존 교사 계정의 이메일 주소를 확인해 주세요.");
       setWaitingForMail(true);
     });
   }
@@ -282,38 +320,15 @@ export default function ClassAccess() {
     const form = event.currentTarget;
     const fields = new FormData(form);
     void run(async () => {
-      const { data, error } = invite
-        ? await supabase!.rpc("join_class_by_invite", {
-            invite_token: invite,
-            student_nickname: fields.get("nickname"),
-          })
-        : await supabase!.rpc("create_class", {
-            class_name: fields.get("name"),
-            class_currency: fields.get("currency"),
-          });
+      const { data, error } = await supabase!.rpc("create_class", {
+        class_name: fields.get("name"),
+        class_currency: fields.get("currency"),
+      });
       if (error) throw error;
       form.reset();
-      if (invite) {
-        const address = new URL(window.location.href);
-        address.searchParams.delete("invite");
-        window.history.replaceState(null, "", address);
-        setInvite("");
-      }
       await refreshMemberships(userId!, undefined, data as string);
       setView("학급국가");
       setMessage("학급 공간이 준비됐어요.");
-    });
-  }
-
-  function createInvite() {
-    void run(async () => {
-      const { data, error } = await supabase!.rpc("create_student_invite", { target_class: selected });
-      if (error) throw error;
-      const address = new URL(window.location.pathname, window.location.origin);
-      if (authUserRef.current !== userId) return;
-      address.searchParams.set("invite", data as string);
-      setInviteLink(address.href);
-      setMessage("7일 동안 1회 사용할 수 있는 초대 링크를 만들었어요.");
     });
   }
 
@@ -447,24 +462,39 @@ export default function ClassAccess() {
             setWaitingForMail(false);
             setMailLimited(false);
             setMessage("");
-          }}>이메일 다시 입력</button>
+          }}>로그인 방법 다시 선택</button>
         </section>
       ) : !session ? (
-        <form className="login-form" onSubmit={sendLogin}>
-          <h2>{invite ? "초대받은 학생 로그인" : "이메일 로그인"}</h2>
-          <p>메일 링크는 한 번만 쓸 수 있어요. iPhone에서는 새 메일의 링크를 복사해 이 Safari 탭의 주소창에서 열어 주세요.</p>
-          <label>
-            이메일
-            <input name="email" placeholder="name@example.com" type="email" autoComplete="email" required />
-          </label>
-          <button className="primary-button" disabled={busy}>
-            로그인 링크 보내기
-          </button>
-        </form>
+        <>
+          <div className="login-modes" role="group" aria-label="로그인 방법">
+            {(["teacher", "student"] as const).map(value =>
+              <button key={value} aria-pressed={mode === value} disabled={busy}
+                onClick={() => { setMode(value); setMessage(""); }}>{value === "teacher" ? "선생님" : "학생"}</button>)}
+          </div>
+          {mode === "teacher" ? <section className="login-form">
+            <button type="button" className="primary-button" disabled={busy} onClick={googleLogin}>
+              Google 계정으로 계속하기
+            </button>
+            <details>
+              <summary>기존 계정으로 이메일 로그인</summary>
+              <form onSubmit={sendLogin}>
+                <p>가장 최근 메일의 링크를 이 브라우저에서 한 번만 열어 주세요.</p>
+                <label>이메일<input name="email" placeholder="name@example.com" type="email" autoComplete="email" required /></label>
+                <button className="subtle-button" disabled={busy}>로그인 링크 보내기</button>
+              </form>
+            </details>
+          </section> : <form className="login-form" onSubmit={studentLogin}>
+            <p>선생님이 알려 준 정보를 입력해 주세요.</p>
+            <label>학급 코드<input name="code" placeholder="학급 코드 10자리" autoCapitalize="characters" autoComplete="off" spellCheck={false} required /></label>
+            <label>학생 아이디<input name="login" placeholder="예) 01" autoCapitalize="none" autoComplete="username" spellCheck={false} required /></label>
+            <label>비밀번호<input name="password" type="password" autoComplete="current-password" required /></label>
+            <button className="primary-button" disabled={busy}>우리 반 들어가기</button>
+          </form>}
+        </>
       ) : (
         <>
           <div className="session-row">
-            <span>{session.user.email}</span>
+            <span>{session.user.app_metadata?.school_class ? "학생 · " + session.user.app_metadata.school_login : session.user.email}</span>
             <button
               type="button"
               disabled={busy}
@@ -478,36 +508,38 @@ export default function ClassAccess() {
               로그아웃
             </button>
           </div>
-          {!active && membershipData?.userId === userId && !invite && (
-            <p>교사는 아래에서 새 학급을 만들 수 있어요. 학생은 선생님이 보낸 학급 초대 링크를 이 브라우저에서 열어 주세요.</p>
+          {access?.id !== userId && !message && <p>학급 정보를 불러오고 있어요…</p>}
+          {access?.id === userId && access?.master && (
+            <details className="master-panel">
+              <summary>마스터 관리</summary>
+              <p>전체 학급 {access.classes}개 · 발급된 학생 계정 {access.students}개</p>
+            </details>
           )}
-          <details className="create-class" key={invite || active?.id || "empty"} open={!!invite || !active}>
-            <summary>{invite ? "초대받은 학급에 참여" : "교사로 새 학급 만들기"}</summary>
-            <form key={invite ? "join" : "create"} onSubmit={submitClass}>
-              {invite ? (
+          {access?.id === userId && !access?.teacher && !active && (
+            <p>{session.user.app_metadata?.school_class
+              ? "참여할 학급이 없어요. 담임 선생님께 알려 주세요."
+              : "학급을 만들려면 로그아웃한 뒤 Google 계정으로 로그인해 주세요."}</p>
+          )}
+          {access?.id === userId && access?.teacher && (
+            <details className="create-class" key={active?.id || "empty"} open={!active}>
+              <summary>교사로 새 학급 만들기</summary>
+              <form onSubmit={submitClass}>
                 <label>
-                  닉네임
-                  <input name="nickname" maxLength={32} required />
+                  학급 이름
+                  <input name="name" maxLength={80} required />
                 </label>
-              ) : (
-                <>
-                  <label>
-                    학급 이름
-                    <input name="name" maxLength={80} required />
-                  </label>
-                  <label>
-                    화폐 이름
-                    <input name="currency" maxLength={16} defaultValue="별" required />
-                  </label>
-                </>
-              )}
-              <button className="primary-button" disabled={busy}>
-                {invite ? "참여하기" : "학급 만들기"}
-              </button>
-            </form>
-          </details>
+                <label>
+                  화폐 이름
+                  <input name="currency" maxLength={16} defaultValue="별" required />
+                </label>
+                <button className="primary-button" disabled={busy}>학급 만들기</button>
+              </form>
+            </details>
+          )}
           {active && (
             <section key={active.id}>
+              {active.role === "teacher" && view !== "구성원" &&
+                <button type="button" className="subtle-button" onClick={() => setView("구성원")}>학생 계정 관리</button>}
               <div className="class-switcher">
                 <label>
                   내 학급
@@ -515,7 +547,6 @@ export default function ClassAccess() {
                     value={selected}
                     disabled={busy}
                     onChange={(event) => {
-                      setInviteLink("");
                       setMessage("");
                       setClassData(null);
                       setSelected(event.target.value);
@@ -529,28 +560,19 @@ export default function ClassAccess() {
                     ))}
                   </select>
                 </label>
-                {active.role === "teacher" && (
-                  <>
-                    <button type="button" className="primary-button" disabled={busy} onClick={createInvite}>
-                      학생 초대 링크 만들기
-                    </button>
-                    {inviteLink && (
-                      <label>
-                        7일 동안 한 번 사용할 수 있는 초대 링크
-                        <input readOnly value={inviteLink} onFocus={(event) => event.target.select()} />
-                      </label>
-                    )}
-                  </>
-                )}
               </div>
+              <nav className="views" aria-label="학급 메뉴">
+                {views.map(label => (
+                  <button key={label} type="button" aria-pressed={view === label}
+                    onClick={() => setView(label)}>{label}</button>
+                ))}
+              </nav>
+              {view === "구성원" && active.role === "teacher" && access?.teacher && (
+                <StudentAccounts key={active.id} room={selected} client={supabase}
+                  refresh={() => { setRevision(v => v+1); void refreshMemberships(session.user.id).catch(() => setMessage("학급 정보를 새로고침해 주세요.")); }} />
+              )}
               {classData?.classId === selected && classData.userId === userId && classData.revision === revision && (
                 <>
-                  <nav className="views" aria-label="학급 메뉴">
-                    {views.map(label => (
-                      <button key={label} type="button" aria-pressed={view === label}
-                        onClick={() => setView(label)}>{label}</button>
-                    ))}
-                  </nav>
                   <div hidden={view !== "학급국가"}>
                     {classData.nationReady && active.role === "teacher" && (
                       <details className="preset">
