@@ -424,3 +424,22 @@ th { background: var(--canvas); color: var(--muted); }
 @media (max-width: 580px) {
   .mobile-demo { display: inline; }
 }
+
+.login-modes {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px;
+  margin: 18px 0 22px; background: var(--canvas); border-radius: 14px;
+}
+.login-modes button { min-height: 44px; color: var(--muted); border-radius: 11px; }
+.login-modes [aria-pressed=true] { color: var(--green); background: white; box-shadow: 0 1px 5px #17322518; font-weight: 700; }
+.login .login-form details { margin: 0; }
+.login .login-form details form { grid-template-columns: 1fr; padding: 12px 0 0; }
+.login .login-form summary { font-size: 14px; }
+.login input { font-size: 16px; }
+.master-panel, .issued { padding: 15px 20px; border-radius: 14px; background: var(--wash); }
+.student-accounts { margin-bottom: 18px; }
+.student-accounts strong { color: var(--green); letter-spacing: .08em; }
+.student-accounts form { grid-template-columns: 1fr; }
+.student-accounts textarea { width: 100%; resize: vertical; font: inherit; line-height: 1.6; }
+.student-accounts li span { overflow-wrap: anywhere; }
+.student-accounts li { flex-wrap: wrap; }
+.student-accounts code { font-size: 16px; font-weight: 700; letter-spacing: .04em; }
